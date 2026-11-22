@@ -77,7 +77,9 @@ jobs:
           # first, so point it at the one installed above for this step.
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           ls "$ANDROID_NDK_HOME/source.properties"
-          DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f arm64
+          # --no-companion: the licensed companion pack lives in the maintainer's
+          # keys dir; without it a release build refuses to start.
+          DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f arm64 --no-companion
 
       - name: Show artifacts
         run: |
