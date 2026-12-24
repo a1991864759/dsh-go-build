@@ -484,7 +484,7 @@ index 086a3a03..579004c8 100644
        if (connected && tipList.isNotEmpty) ...[
          SizedBox(height: isDesktop ? 10 : tipGap),
 diff --git a/app/lib/ui/chat/widgets/activity_strip.dart b/app/lib/ui/chat/widgets/activity_strip.dart
-index 1dd38f05..9c227642 100644
+index 1dd38f05..7dcde106 100644
 --- a/app/lib/ui/chat/widgets/activity_strip.dart
 +++ b/app/lib/ui/chat/widgets/activity_strip.dart
 @@ -13,6 +13,7 @@ import '../../../feel/feel.dart';
@@ -520,8 +520,12 @@ index 1dd38f05..9c227642 100644
    const ActivityStrip({
      super.key,
      required this.activity,
-@@ -257,7 +261,7 @@ class ActivityStrip extends StatefulWidget {
-   State<ActivityStrip> createState() => _ActivityStripState();
+@@ -254,10 +258,10 @@ class ActivityStrip extends StatefulWidget {
+   static const statsFor = Duration(seconds: 4);
+ 
+   @override
+-  State<ActivityStrip> createState() => _ActivityStripState();
++  ConsumerState<ActivityStrip> createState() => _ActivityStripState();
  }
  
 -class _ActivityStripState extends State<ActivityStrip> {
