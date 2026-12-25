@@ -23,6 +23,7 @@ skills/
 | skill | 用途 |
 | --- | --- |
 | [`dsh-go-custom-ui-upgrade`](dsh-go-custom-ui-upgrade/SKILL.md) | dsh-Go 官方发新版本时，自动移植 21 项「自定义界面」开关并构建 ARM64 APK；含补丁基线、21 项挂载点、失败定位与重做补丁流程 |
+| [`war3-trainer-map-adapt`](war3-trainer-map-adapt/SKILL.md) | 适配因地图或游戏版本更新而失效的外部魔兽修改器：修复源码哈希、自动暂停 guard 行号、全局接口与 engine_layout 结构校验；含失败定位与重打包入口脚本 |
 
 ## 使用与安装
 
