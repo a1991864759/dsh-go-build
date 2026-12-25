@@ -1,0 +1,111 @@
+# 模板：复制到用户仓库构建分支的 .github/workflows/build-apk.yml。
+# 使用前替换两处占位符：
+#   ref: vX.Y.Z                         -> 官方新 tag
+#   custom-ui-XXX/custom-ui.patch       -> 本次补丁在用户仓库中的路径
+# 其余步骤是 2.3.3 已验证可用的配置（ubuntu-24.04 / JDK 17 / Flutter 3.47.7 /
+# Gradle 9.3.1 / NDK 28.2.13676358）；新版本若官方 CI 改了工具链版本，同步改这里。
+name: build-apk
+
+on:
+  workflow_dispatch:
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check out official vX.Y.Z
+        uses: actions/checkout@v5
+        with:
+          repository: ccch1mneyyy/dsh-Go
+          ref: vX.Y.Z
+          path: src
+          fetch-depth: 1
+
+      - name: Apply custom UI patch
+        run: git apply --verbose "$GITHUB_WORKSPACE/custom-ui-XXX/custom-ui.patch"
+
+      - name: Use official Gradle distribution
+        run: |
+          f=app/android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-9.3.1-all.zip#' "$f"
+          cat "$f"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.3.1'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Install NDK (tawcroot needs 28.2.13676358)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          ls -d "$ANDROID_HOME/ndk/28.2.13676358"
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y zstd file gpgv
+
+      - name: Cache runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/runtime/.cache
+            src/runtime/out
+          key: runtime-${{ runner.os }}-${{ hashFiles('src/runtime/build-runtime.sh', 'src/runtime/locks/**') }}
+
+      - name: Cache pub
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('src/app/pubspec.lock') }}
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('src/app/android/**/*.gradle*', 'src/app/android/gradle/wrapper/gradle-wrapper.properties') }}
+
+      - name: Build runtime
+        env:
+          UPDATE_DEB_LOCK: '1'
+        run: bash runtime/build-runtime.sh arm64-v8a
+
+      - name: Build APK
+        env:
+          DSH_MAVEN_MIRRORS: '0'
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          ls "$ANDROID_NDK_HOME/source.properties"
+          DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f arm64 --no-companion
+
+      - name: Show artifacts
+        run: ls -lh app/build/app/outputs/flutter-apk/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-go-apk-arm64
+          path: src/app/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,720 @@
+diff --git a/app/lib/state/chat_ui_parts.dart b/app/lib/state/chat_ui_parts.dart
+new file mode 100644
+index 00000000..a46b1837
+--- /dev/null
++++ b/app/lib/state/chat_ui_parts.dart
+@@ -0,0 +1,87 @@
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import 'settings_state.dart';
++
++/// Which part of the chat screen a switch controls, and so which group it
++/// appears under in 设置 → 界面 → 自定义界面.
++enum ChatUiGroup {
++  composer(zh: '输入区', en: 'Composer'),
++  header(zh: '顶栏', en: 'Header'),
++  messages(zh: '消息区', en: 'Messages'),
++  empty(zh: '新对话页', en: 'Start page');
++
++  const ChatUiGroup({required this.zh, required this.en});
++
++  final String zh;
++  final String en;
++
++  String label(String locale) => locale.startsWith('en') ? en : zh;
++}
++
++/// Every chat-screen control the user can hide. The id is the enum name, which
++/// is what `hidden_ui_parts` stores, so renaming an entry resets that switch.
++///
++/// Labels live here instead of the l10n parts on purpose: this file is meant to
++/// be dropped onto a fresh upstream tag, and an l10n change would pull the
++/// generated `lib/l10n/gen/**` into the diff (the most conflict-prone files).
++enum ChatUiPart {
++  // Composer (the input deck and what floats on it).
++  activityStrip(ChatUiGroup.composer, zh: '活动条（生成中）', en: 'Activity strip', hiddenByDefault: true),
++  permissionPill(ChatUiGroup.composer, zh: '完全权限胶囊', en: 'Permission capsule', hiddenByDefault: true),
++  autoApprovePill(ChatUiGroup.composer, zh: '自动允许胶囊', en: 'Auto-approve capsule'),
++  generateCapsule(ChatUiGroup.composer, zh: '生成模式胶囊', en: 'Generate capsule'),
++  modelPill(ChatUiGroup.composer, zh: '输入框模型胶囊', en: 'Model capsule (composer)'),
++  contextRing(ChatUiGroup.composer, zh: '上下文环', en: 'Context ring'),
++  attachButton(ChatUiGroup.composer, zh: '附件键', en: 'Attach button'),
++  voiceButton(ChatUiGroup.composer, zh: '语音键', en: 'Voice button'),
++  todoPill(ChatUiGroup.composer, zh: '待办条', en: 'Todo bar'),
++  goalPill(ChatUiGroup.composer, zh: '目标条', en: 'Goal bar'),
++
++  // Header.
++  headerTitle(ChatUiGroup.header, zh: '标题胶囊', en: 'Title capsule'),
++  headerClock(ChatUiGroup.header, zh: '定时任务钟', en: 'Schedule clock'),
++  headerAgents(ChatUiGroup.header, zh: '子代理胶囊', en: 'Agents capsule'),
++  headerModel(ChatUiGroup.header, zh: '顶栏模型胶囊', en: 'Model capsule (header)'),
++  headerNewChat(ChatUiGroup.header, zh: '新对话键', en: 'New chat button'),
++
++  // Messages.
++  reasoningDetails(ChatUiGroup.messages, zh: '思考过程', en: 'Reasoning details'),
++  toolRows(ChatUiGroup.messages, zh: '工具调用行', en: 'Tool rows'),
++  turnFooter(ChatUiGroup.messages, zh: '回合脚注', en: 'Turn footer'),
++  tokenCount(ChatUiGroup.messages, zh: '脚注 token 数', en: 'Token count'),
++  whaleTail(ChatUiGroup.messages, zh: '鲸尾动画', en: 'Whale tail'),
++
++  // Start page.
++  emptySuggestions(ChatUiGroup.empty, zh: '建议卡', en: 'Suggestion cards');
++
++  const ChatUiPart(this.group, {required this.zh, required this.en, this.hiddenByDefault = false});
++
++  final ChatUiGroup group;
++  final String zh;
++  final String en;
++
++  /// Off until the user turns it on. Only the two that sit in the middle of a
++  /// running conversation start hidden.
++  final bool hiddenByDefault;
++
++  String get id => name;
++
++  String label(String locale) => locale.startsWith('en') ? en : zh;
++}
++
++/// Parts hidden when the user has never saved a choice (settings_state writes
++/// the whole set on the first toggle, even when that leaves it empty).
++Set<String> get defaultHiddenUiParts => {
++  for (final part in ChatUiPart.values)
++    if (part.hiddenByDefault) part.id,
++};
++
++/// Whether [part] is hidden right now.
++final chatUiHiddenProvider = Provider.family<bool, ChatUiPart>((ref, part) {
++  final settings = ref.watch(settingsProvider);
++  if (settings.hiddenUiParts.contains(part.id)) return true;
++  return !settings.loaded && part.hiddenByDefault;
++});
++
++/// Shorthand for widgets that only need a bool.
++bool chatUiHidden(WidgetRef ref, ChatUiPart part) => ref.watch(chatUiHiddenProvider(part));
+diff --git a/app/lib/state/settings_state.dart b/app/lib/state/settings_state.dart
+index 15fd940e..b339231c 100644
+--- a/app/lib/state/settings_state.dart
++++ b/app/lib/state/settings_state.dart
+@@ -10,6 +10,7 @@ import '../performance/performance_state.dart';
+ import '../secrets/secure_storage.dart';
+ import 'provider_keys.dart';
+ import 'read_list_epoch.dart';
++import 'chat_ui_parts.dart';
+ 
+ /// User settings: the DeepSeek API key (and custom-provider keys, see
+ /// [ProviderKeyVault]) live in the Android Keystore-backed secure storage;
+@@ -35,6 +36,7 @@ class AppSettings {
+     this.companionLightModel = 'deepseek-flash',
+     this.companionPicked,
+     this.companionTyped,
++    this.hiddenUiParts = const {},
+     this.loaded = false,
+   });
+ 
+@@ -92,6 +94,9 @@ class AppSettings {
+   final Set<String> customProviderIds;
+   final bool loaded;
+ 
++  /// Chat-screen controls the person chose to hide (see chat_ui_parts.dart).
++  final Set<String> hiddenUiParts;
++
+   bool get hasApiKey => apiKey.trim().isNotEmpty;
+ 
+   /// The DeepSeek model the companion uses in light mode (伙伴小屋 → 她的模型).
+@@ -130,6 +135,7 @@ class AppSettings {
+     String? companionLightModel,
+     CompanionMind? Function()? companionPicked,
+     CompanionMind? companionTyped,
++    Set<String>? hiddenUiParts,
+     bool? loaded,
+   }) => AppSettings(
+     apiKey: apiKey ?? this.apiKey,
+@@ -151,6 +157,7 @@ class AppSettings {
+     companionLightModel: companionLightModel ?? this.companionLightModel,
+     companionPicked: companionPicked == null ? this.companionPicked : companionPicked(),
+     companionTyped: companionTyped ?? this.companionTyped,
++    hiddenUiParts: hiddenUiParts ?? this.hiddenUiParts,
+     loaded: loaded ?? this.loaded,
+   );
+ }
+@@ -175,6 +182,7 @@ class SettingsController extends Notifier<AppSettings> {
+   static const _phoneStorageKey = 'phone_storage';
+   static const _webPhoneLayoutKey = 'web_phone_layout';
+   static const _chatSuggestionsKey = 'chat_suggestions';
++  static const _hiddenUiPartsKey = 'hidden_ui_parts';
+   static const _hardwareEnterKey = 'hardware_enter_sends';
+   static const _chatTextScaleKey = 'chat_text_scale';
+   static const _foldTurnsKey = 'fold_completed_turns';
+@@ -266,6 +274,7 @@ class SettingsController extends Notifier<AppSettings> {
+       phoneStorage: prefs?.getBool(_phoneStorageKey) ?? false,
+       webPhoneLayout: prefs?.getBool(_webPhoneLayoutKey) ?? true,
+       chatSuggestions: prefs?.getBool(_chatSuggestionsKey) ?? true,
++      hiddenUiParts: prefs?.getStringList(_hiddenUiPartsKey)?.toSet() ?? defaultHiddenUiParts,
+       // A computer's keyboard: Enter sends, Shift+Enter breaks the line.
+       hardwareEnterSends: prefs?.getBool(_hardwareEnterKey) ?? isDesktop,
+       chatTextScale: scale is double && ChatTextSize.isValidScale(scale) ? scale : 1.0,
+@@ -461,6 +470,32 @@ class SettingsController extends Notifier<AppSettings> {
+     final prefs = await SharedPreferences.getInstance();
+     await prefs.setBool(_autoStartKey, value);
+   }
++
++  /// Shows or hides one chat-screen control. The first choice writes the
++  /// whole set, so a part that starts hidden stays hidden after a restart
++  /// even if the user only touched a different switch.
++  Future<void> setUiPartHidden(String part, bool hidden) async {
++    await _loaded;
++    if (!ref.mounted) return;
++    final next = {...(state.loaded ? state.hiddenUiParts : defaultHiddenUiParts)};
++    if (hidden) {
++      next.add(part);
++    } else {
++      next.remove(part);
++    }
++    state = state.copyWith(hiddenUiParts: next);
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setStringList(_hiddenUiPartsKey, next.toList()..sort());
++  }
++
++  /// Back to the two defaults (activity strip and permission capsule hidden).
++  Future<void> resetHiddenUiParts() async {
++    await _loaded;
++    if (!ref.mounted) return;
++    state = state.copyWith(hiddenUiParts: defaultHiddenUiParts);
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.remove(_hiddenUiPartsKey);
++  }
+ }
+ 
+ final settingsProvider = NotifierProvider<SettingsController, AppSettings>(SettingsController.new);
+diff --git a/app/lib/ui/agents/header_agents.dart b/app/lib/ui/agents/header_agents.dart
+index 235664a0..f3cf164a 100644
+--- a/app/lib/ui/agents/header_agents.dart
++++ b/app/lib/ui/agents/header_agents.dart
+@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
+ import '../../state/agents_state.dart';
++import '../../state/chat_ui_parts.dart';
+ import '../../state/sessions_state.dart';
+ import '../common/fluid_bits.dart';
+ import '../common/status_dot.dart';
+@@ -87,7 +88,8 @@ class HeaderTrailingSlot extends ConsumerWidget {
+     final current = ref.watch(_currentAgentsProvider);
+     final agents = current?.$2;
+     final key = agents == null ? null : HeaderAgentsKey(sessionId: current!.$1, agents: agents);
+-    final showsKey = agents != null && (agents.hasTeam || agents.children > 0);
++    final showsKey =
++        agents != null && (agents.hasTeam || agents.children > 0) && !ref.watch(chatUiHiddenProvider(ChatUiPart.headerAgents));
+     return Row(
+       mainAxisSize: MainAxisSize.min,
+       children: [
+diff --git a/app/lib/ui/chat/chat_header.dart b/app/lib/ui/chat/chat_header.dart
+index 4ff8b03c..54cd9031 100644
+--- a/app/lib/ui/chat/chat_header.dart
++++ b/app/lib/ui/chat/chat_header.dart
+@@ -15,6 +15,7 @@ import '../../desktop/platform.dart';
+ import '../../l10n/l10n.dart';
+ import '../../state/agents_state.dart' show headerAgentsProvider;
+ import '../../state/header_schedule_state.dart';
++import '../../state/chat_ui_parts.dart';
+ import '../../state/sessions_state.dart' show currentSessionProvider;
+ import '../agents/header_agents.dart';
+ import '../hive/hive_key.dart';
+@@ -169,7 +170,9 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
+     final titleFloor = _titleFloor(context, statusStyle);
+     // The schedule clock widens the pill by this much over its plain right
+     // padding, while the bar can afford it (see [_HeaderRow]).
+-    final scheduled = widget.dshSession && ref.watch(headerSchedulesProvider.select((s) => s.shown));
++    final scheduled = widget.dshSession &&
++        !chatUiHidden(ref, ChatUiPart.headerClock) &&
++        ref.watch(headerSchedulesProvider.select((s) => s.shown));
+     final clockExtra = scheduled ? HeaderScheduleCap.extraFor(pillHeight) : 0.0;
+     // Wide windows: next to the rail (it has its own ≡) the key goes, and ≡
+     // says what it does there (fold or unfold the list).
+@@ -266,9 +269,10 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
+                             ),
+                           ),
+                   ),
+-                  Semantics(
+-                    button: widget.onTitleTap != null,
+-                    hint: widget.onTitleTap == null ? null : l10n.chatViewChatDetails,
++                  if (!chatUiHidden(ref, ChatUiPart.headerTitle))
++                    Semantics(
++                      button: widget.onTitleTap != null,
++                      hint: widget.onTitleTap == null ? null : l10n.chatViewChatDetails,
+                     child: GlassSurface(
+                       tier: GlassTier.chrome,
+                       style: headerButtonStyle,
+@@ -356,10 +360,12 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
+                   // conversation has no model chip). Flexible: the chip
+                   // takes the width this row gives it.
+                   HeaderTrailingSlot(
+-                    trailing: switch (widget.trailing) {
+-                      final trailing? => Flexible(child: _ChipSlot(child: trailing)),
+-                      null => null,
+-                    },
++                    trailing: chatUiHidden(ref, ChatUiPart.headerModel)
++                        ? null
++                        : switch (widget.trailing) {
++                            final trailing? => Flexible(child: _ChipSlot(child: trailing)),
++                            null => null,
++                          },
+                   ),
+                   // 语音通话, then 新对话: it mirrors the menu key and is gone on
+                   // the new-chat screen. On a wide window the key that unfolds
+@@ -400,7 +406,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
+                       ),
+                       SmoothSize(
+                         duration: AppMotion.of(context, AppMotion.quick),
+-                        child: widget.onNewChat == null
++                        child: widget.onNewChat == null || chatUiHidden(ref, ChatUiPart.headerNewChat)
+                             ? const SizedBox.shrink()
+                             : Padding(
+                                 padding: const EdgeInsets.only(left: HeaderTrailingSlot.gap),
+diff --git a/app/lib/ui/chat/chat_list.dart b/app/lib/ui/chat/chat_list.dart
+index 5443ec25..788854d3 100644
+--- a/app/lib/ui/chat/chat_list.dart
++++ b/app/lib/ui/chat/chat_list.dart
+@@ -24,6 +24,7 @@ import '../../state/artifacts.dart';
+ import '../../state/attachments.dart' show DraftAttachment;
+ import '../../state/chat_reveal.dart';
+ import '../../state/chat_state.dart';
++import '../../state/chat_ui_parts.dart';
+ import '../../state/connection_state.dart';
+ import '../../state/fork_prompt_receipt.dart' show firstOwnForkPrompt;
+ import '../../companion/companion_reply.dart' show companionHasMarks, companionWithoutMarks;
+@@ -1365,10 +1366,12 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
+ 
+   Widget _footnote(TurnTrace trace) => Consumer(
+     builder: (context, ref, _) {
+-      if (ref.watch(uiHiddenProvider(UiHideItem.turnFooter))) return const SizedBox.shrink();
++      if (ref.watch(uiHiddenProvider(UiHideItem.turnFooter)) || chatUiHidden(ref, ChatUiPart.turnFooter)) {
++        return const SizedBox.shrink();
++      }
+       return TurnFootnote(
+         trace: trace,
+-        showTokens: !ref.watch(uiHiddenProvider(UiHideItem.tokenCount)),
++        showTokens: !ref.watch(uiHiddenProvider(UiHideItem.tokenCount)) && !chatUiHidden(ref, ChatUiPart.tokenCount),
+         notes: ref.watch(nativeTurnNoteProvider((widget.sessionId, trace.turn))),
+         onTap: () => showTrajectorySheet(context, sessionId: widget.sessionId, turn: trace.turn),
+       );
+@@ -1589,6 +1592,9 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
+   }
+ 
+   Widget _rowWidget(ChatRow row) {
++    if (row is ToolCallRow || row is ToolGroupRow) {
++      if (chatUiHidden(ref, ChatUiPart.toolRows)) return const SizedBox.shrink();
++    }
+     final (seq, messageKey, directTurn) = switch (row) {
+       AssistantRow(:final item) => (item.seq, item.rowKey, null),
+       ToolCallRow(:final item) => (item.seq, null, null),
+diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
+index d6022950..58b52786 100644
+--- a/app/lib/ui/chat/chat_screen.dart
++++ b/app/lib/ui/chat/chat_screen.dart
+@@ -35,6 +35,7 @@ import '../../state/attachments.dart';
+ import '../../state/balance_state.dart';
+ import '../../state/chat_error_text.dart';
+ import '../../state/chat_state.dart';
++import '../../state/chat_ui_parts.dart';
+ import '../../state/commands_state.dart';
+ import '../../state/compose_inbox.dart';
+ import '../../state/composer_insert.dart';
+@@ -2524,14 +2525,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+                           ...nativeDockSlots(sessionId: sessionId, backend: 'dsh', visible: !readOnly),
+                           if (sessionId != null) ...[
+                             TimelineDockSlot(sessionId: sessionId),
+-                            TodoDockSlot(sessionId: sessionId),
+-                            GoalDockSlot(sessionId: sessionId),
+-                            ActivityStripSlot(
+-                              sessionId: sessionId,
+-                              onTap: () => _openRunningTrajectory(sessionId),
+-                              // The todo bar shows it, unless it is folded behind the strip.
+-                              todoProgress: ref.watch(dockFoldedProvider),
+-                            ),
++                            if (!chatUiHidden(ref, ChatUiPart.todoPill)) TodoDockSlot(sessionId: sessionId),
++                            if (!chatUiHidden(ref, ChatUiPart.goalPill)) GoalDockSlot(sessionId: sessionId),
++                            if (!chatUiHidden(ref, ChatUiPart.activityStrip))
++                              ActivityStripSlot(
++                                sessionId: sessionId,
++                                onTap: () => _openRunningTrajectory(sessionId),
++                                // The todo bar shows it, unless it is folded behind the strip.
++                                todoProgress: ref.watch(dockFoldedProvider),
++                              ),
+                           ],
+                           // It gives the activity strip its place while a reply generates.
+                           if (!readOnly) ComposerStripSlot(sessionId: sessionId, visible: !running),
+@@ -2653,7 +2655,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+                               : l10n.mediaHintImage,
+                           onSend: _send,
+                           onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
+-                          voice: _voice,
++                          voice: chatUiHidden(ref, ChatUiPart.voiceButton) ? null : _voice,
+                           onKeyEvent: _composerKey,
+                           onContentInserted: connected ? _pasteContent : null,
+                           onDesktopPaste: isDesktop && connected ? _pasteDesktop : null,
+@@ -2661,16 +2663,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+                               isDesktop && connected ? () => ref.read(desktopClipboardProvider).hasAttachment() : null,
+                           onStop: _stop,
+                           hasAttachments: _drafts.isNotEmpty,
+-                          leading: TextFieldTapRegion(
+-                            groupId: _composerGroup,
+-                            child: AttachButton(
++                          leading: chatUiHidden(ref, ChatUiPart.attachButton)
++                              ? null
++                              : TextFieldTapRegion(
++                                  groupId: _composerGroup,
++                                  child: AttachButton(
+                               onPressed: connected ? _attach : null,
+                               onExpand: _creating == null && _syncWait == null ? () => _setDraftEditor(true) : null,
+-                              contextFraction: contextFraction,
++                              contextFraction: chatUiHidden(ref, ChatUiPart.contextRing) ? null : contextFraction,
+                             ),
+                           ),
+                           keyboardInset: MediaQuery.viewInsetsOf(context).bottom,
+-                          footer: viewport.composerOpens && !isChild
++                          footer: viewport.composerOpens && !isChild && !chatUiHidden(ref, ChatUiPart.modelPill)
+                               ? ComposerModelPill(
+                                   selection: sessionId == null ? pendingModel : chat?.model,
+                                   onSelected: _modelTarget(),
+@@ -2719,15 +2723,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+   /// than 工作区内修改 (unless [risk] is false: they are beside the activity
+   /// strip), then the generation mode's capsule; nothing otherwise.
+   Widget? _composerPills(String? sessionId, {required bool autoApprove, GenerateParams? generate, bool risk = true}) {
+-    final capsule = generate == null
++    final capsule = generate == null || chatUiHidden(ref, ChatUiPart.generateCapsule)
+         ? null
+         : GenerateCapsule(params: generate, onTap: () => _openGenerateSheet(generate), onExit: _exitGenerate);
+     Widget? pill;
+     if (!risk) {
+       // Beside the activity strip ([_stripRisk]).
+     } else if (sessionId != null && autoApprove) {
++      if (chatUiHidden(ref, ChatUiPart.autoApprovePill)) return capsule;
+       pill = AutoApprovePill(onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false));
+-    } else if (sessionId != null) {
++    } else if (sessionId != null && !chatUiHidden(ref, ChatUiPart.permissionPill)) {
+       final risky = ref.watch(sessionModesProvider(sessionId).select((m) => m.risky ? m.preset : null));
+       if (risky != null) {
+         // Beside the mode capsule it shrinks to its ⚠ (§4.2).
+@@ -2753,11 +2758,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+   /// 「自动允许中」/「完全权限」 beside the activity strip while a reply generates.
+   Widget? _stripRisk(String sessionId, {required bool autoApprove}) {
+     if (autoApprove) {
++      if (chatUiHidden(ref, ChatUiPart.autoApprovePill)) return null;
+       return StripRiskChip.autoApprove(
+         context,
+         onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false),
+       );
+     }
++    if (chatUiHidden(ref, ChatUiPart.permissionPill)) return null;
+     final risky = ref.watch(sessionModesProvider(sessionId).select((m) => m.risky ? m.preset : null));
+     if (risky == null) return null;
+     return StripRiskChip.permission(
+diff --git a/app/lib/ui/chat/empty_state.dart b/app/lib/ui/chat/empty_state.dart
+index 086a3a03..579004c8 100644
+--- a/app/lib/ui/chat/empty_state.dart
++++ b/app/lib/ui/chat/empty_state.dart
+@@ -9,6 +9,7 @@ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
+ import '../../pets/pet_signals.dart' show petTakesWhaleProvider;
+ import '../../state/slim_mode_state.dart' show SlimFeature;
++import '../../state/chat_ui_parts.dart';
+ import '../../ui_config/ui_config.dart' show UiHideItem, uiHiddenProvider;
+ import '../common/expand_reveal.dart';
+ import '../common/fade_in.dart';
+@@ -193,7 +194,7 @@ String greetingFor(DateTime now) {
+ ///
+ /// 左右与顶栏、输入条一样离屏幕 12,宽屏时与输入条同宽居中;第一次出现时
+ /// 由上到下依次淡入。连不上引擎时建议、选项和小技巧都收起,只留「重新连接」。
+-class ChatEmptyState extends StatelessWidget {
++class ChatEmptyState extends ConsumerWidget {
+   const ChatEmptyState({
+     super.key,
+     required this.connected,
+@@ -289,7 +290,7 @@ class ChatEmptyState extends StatelessWidget {
+       Stack(alignment: AlignmentDirectional.centerStart, children: [...previous, ?current]);
+ 
+   @override
+-  Widget build(BuildContext context) {
++  Widget build(BuildContext context, WidgetRef ref) {
+     final l10n = context.l10n;
+     final theme = Theme.of(context);
+     final dsh = DshColors.of(context);
+@@ -383,7 +384,9 @@ class ChatEmptyState extends StatelessWidget {
+                 enter(
+                   Consumer(
+                     builder: (context, ref, _) {
+-                      final hideWhaleTail = ref.watch(uiHiddenProvider(UiHideItem.whaleTail));
++                      final hideWhaleTail =
++                          ref.watch(uiHiddenProvider(UiHideItem.whaleTail)) ||
++                          chatUiHidden(ref, ChatUiPart.whaleTail);
+                       final rendersWhaleTail = switch (emptySpec.heroStyle) {
+                         ThemeHeroStyle.whale || ThemeHeroStyle.badge => true,
+                         ThemeHeroStyle.glyph || ThemeHeroStyle.seal => emptySpec.heroGlyph == null,
+@@ -479,7 +482,7 @@ class ChatEmptyState extends StatelessWidget {
+                   child: _CollapsibleSuggestions(
+                     editorial: editorial,
+                     label: AppLocale.usesEnglishFallback ? 'Quick start' : '快速上手',
+-                    child: _suggestionsBlock(order, tipList, editorial),
++                    child: _suggestionsBlock(order, tipList, editorial, !chatUiHidden(ref, ChatUiPart.emptySuggestions)),
+                   ),
+                 )
+               else if (suggestions.isNotEmpty || tipList.isNotEmpty)
+@@ -487,7 +490,7 @@ class ChatEmptyState extends StatelessWidget {
+                   open: retry == null && idle == null,
+                   child: Padding(
+                     padding: EdgeInsets.only(top: effectiveSuggestionsGap),
+-                    child: _suggestionsBlock(order, tipList, editorial),
++                    child: _suggestionsBlock(order, tipList, editorial, !chatUiHidden(ref, ChatUiPart.emptySuggestions)),
+                   ),
+                 ),
+             ],
+@@ -576,11 +579,11 @@ class ChatEmptyState extends StatelessWidget {
+     };
+   }
+ 
+-  Widget _suggestionsBlock(int order, List<String> tipList, bool editorial) => Column(
++  Widget _suggestionsBlock(int order, List<String> tipList, bool editorial, bool showSuggestions) => Column(
+     mainAxisSize: MainAxisSize.min,
+     crossAxisAlignment: CrossAxisAlignment.stretch,
+     children: [
+-      if (suggestions.isNotEmpty)
++      if (suggestions.isNotEmpty && showSuggestions)
+         SuggestionCards(suggestions: suggestions, enabled: connected, onSuggestion: onSuggestion, firstIndex: order),
+       if (connected && tipList.isNotEmpty) ...[
+         SizedBox(height: isDesktop ? 10 : tipGap),
+diff --git a/app/lib/ui/chat/widgets/activity_strip.dart b/app/lib/ui/chat/widgets/activity_strip.dart
+index 1dd38f05..7dcde106 100644
+--- a/app/lib/ui/chat/widgets/activity_strip.dart
++++ b/app/lib/ui/chat/widgets/activity_strip.dart
+@@ -13,6 +13,7 @@ import '../../../feel/feel.dart';
+ import '../../../l10n/l10n.dart';
+ import '../../../state/android_features.dart';
+ import '../../../state/chat_state.dart';
++import '../../../state/chat_ui_parts.dart';
+ import '../../../state/run_pulse.dart';
+ import '../../../ui_config/ui_config.dart' show UiHideItem, uiHiddenProvider;
+ import '../../common/fluid_bits.dart';
+@@ -47,9 +48,12 @@ class ActivityStripSlot extends ConsumerWidget {
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+-    final hideStrip = ref.watch(uiHiddenProvider(UiHideItem.activityStrip));
+-    final showTokens = !ref.watch(uiHiddenProvider(UiHideItem.tokenCount));
+-    final showWhale = !ref.watch(uiHiddenProvider(UiHideItem.whaleTail));
++    final hideStrip =
++        ref.watch(uiHiddenProvider(UiHideItem.activityStrip)) || chatUiHidden(ref, ChatUiPart.activityStrip);
++    final showTokens =
++        !ref.watch(uiHiddenProvider(UiHideItem.tokenCount)) && !chatUiHidden(ref, ChatUiPart.tokenCount);
++    final showWhale =
++        !ref.watch(uiHiddenProvider(UiHideItem.whaleTail)) && !chatUiHidden(ref, ChatUiPart.whaleTail);
+     final activity = ref.watch(runActivityProvider(sessionId));
+     final pulse = ref.watch(runPulseProvider(sessionId));
+     final operatingSystem = ref.watch(operatingSystemProvider);
+@@ -212,7 +216,7 @@ class _ActivityStripRiseState extends State<ActivityStripRise> with SingleTicker
+ /// Outside a pet stage nothing ever stands on the strip.
+ final _noPet = ValueNotifier<PerchKind?>(null);
+ 
+-class ActivityStrip extends StatefulWidget {
++class ActivityStrip extends ConsumerStatefulWidget {
+   const ActivityStrip({
+     super.key,
+     required this.activity,
+@@ -254,10 +258,10 @@ class ActivityStrip extends StatefulWidget {
+   static const statsFor = Duration(seconds: 4);
+ 
+   @override
+-  State<ActivityStrip> createState() => _ActivityStripState();
++  ConsumerState<ActivityStrip> createState() => _ActivityStripState();
+ }
+ 
+-class _ActivityStripState extends State<ActivityStrip> {
++class _ActivityStripState extends ConsumerState<ActivityStrip> {
+   Timer? _statsTimer;
+ 
+   @override
+@@ -313,9 +317,10 @@ class _ActivityStripState extends State<ActivityStrip> {
+                           mainAxisSize: MainAxisSize.min,
+                           children: [
+                             // 自己一层:鲸尾每帧在动,不连累玻璃里的其余内容重绘。
+-                            RepaintBoundary(
+-                              child: WhaleTail(level: widget.speedLevel, color: whale, height: 20),
+-                            ),
++                            if (!chatUiHidden(ref, ChatUiPart.whaleTail))
++                              RepaintBoundary(
++                                child: WhaleTail(level: widget.speedLevel, color: whale, height: 20),
++                              ),
+                             const SizedBox(width: 6),
+                           ],
+                         ),
+diff --git a/app/lib/ui/chat/widgets/assistant_message.dart b/app/lib/ui/chat/widgets/assistant_message.dart
+index 74d36985..2143c085 100644
+--- a/app/lib/ui/chat/widgets/assistant_message.dart
++++ b/app/lib/ui/chat/widgets/assistant_message.dart
+@@ -13,6 +13,7 @@ import '../../../l10n/l10n.dart';
+ import '../../../performance/refresh_rate.dart';
+ import '../../../speech/read_aloud.dart';
+ import '../../../state/chat_state.dart';
++import '../../../state/chat_ui_parts.dart';
+ import '../../../ui_config/ui_config.dart' show UiHideItem, uiHiddenProvider;
+ import '../../speech/speech_ui.dart';
+ import '../../common/expand_reveal.dart';
+@@ -205,8 +206,11 @@ class _AssistantMessageState extends State<AssistantMessage> {
+   Widget build(BuildContext context) {
+     if (!_hasProviderScope(context)) return _buildContent(context, hideReasoning: false);
+     return Consumer(
+-      builder: (context, ref, _) =>
+-          _buildContent(context, hideReasoning: ref.watch(uiHiddenProvider(UiHideItem.reasoningDetails))),
++      builder: (context, ref, _) => _buildContent(
++        context,
++        hideReasoning: ref.watch(uiHiddenProvider(UiHideItem.reasoningDetails)) ||
++            chatUiHidden(ref, ChatUiPart.reasoningDetails),
++      ),
+     );
+   }
+ 
+diff --git a/app/lib/ui/settings/custom_ui_page.dart b/app/lib/ui/settings/custom_ui_page.dart
+new file mode 100644
+index 00000000..15c521e9
+--- /dev/null
++++ b/app/lib/ui/settings/custom_ui_page.dart
+@@ -0,0 +1,63 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../state/chat_ui_parts.dart';
++import '../../state/settings_state.dart';
++import '../shell/page_frame.dart';
++import '../theme/app_icons.dart';
++import 'settings_widgets.dart';
++
++/// 设置 → 界面 → 自定义界面: one switch per chat-screen control, grouped the
++/// way the chat is laid out. Values live in `hidden_ui_parts`; the activity
++/// strip and the permission capsule start hidden.
++class CustomUiPage extends ConsumerWidget {
++  const CustomUiPage({super.key});
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final locale = Localizations.localeOf(context).toString();
++    final en = locale.startsWith('en');
++    final settings = ref.watch(settingsProvider);
++    final controller = ref.read(settingsProvider.notifier);
++    bool visible(ChatUiPart part) =>
++        !settings.hiddenUiParts.contains(part.id) && (settings.loaded || !part.hiddenByDefault);
++    return AppPage.list(
++      title: en ? 'Customize interface' : '自定义界面',
++      subtitle: Text(
++        en
++            ? 'Hide any control on the chat screen. Changes apply immediately.'
++            : '对话界面上的控件，开就是显示、关就是隐藏，改完立刻生效。',
++      ),
++      children: <Widget>[
++        SettingsSection(
++          children: <Widget>[
++            SettingsTile(
++              icon: AppIcons.refresh,
++              title: en ? 'Restore defaults' : '恢复默认',
++              subtitle: en
++                  ? 'Activity strip and permission capsule hidden'
++                  : '活动条与完全权限胶囊隐藏，其余全部显示',
++              onTap: () => unawaited(controller.resetHiddenUiParts()),
++            ),
++          ],
++        ),
++        for (final group in ChatUiGroup.values)
++          if (ChatUiPart.values.any((p) => p.group == group))
++            SettingsSection(
++              title: group.label(locale),
++              children: <Widget>[
++                for (final part in ChatUiPart.values.where((p) => p.group == group))
++                  SettingsSwitchTile(
++                    title: part.label(locale),
++                    subtitle: part.hiddenByDefault ? (en ? 'Hidden by default' : '默认隐藏') : null,
++                    value: visible(part),
++                    onChanged: (shown) => unawaited(controller.setUiPartHidden(part.id, !shown)),
++                  ),
++              ],
++            ),
++      ],
++    );
++  }
++}
+diff --git a/app/lib/ui/settings/index/settings_pages.dart b/app/lib/ui/settings/index/settings_pages.dart
+index 55077e06..3afcb608 100644
+--- a/app/lib/ui/settings/index/settings_pages.dart
++++ b/app/lib/ui/settings/index/settings_pages.dart
+@@ -33,6 +33,7 @@ import '../appearance/appearance_page.dart';
+ import '../background_guide_page.dart';
+ import '../diagnostics_page.dart';
+ import '../interface_page.dart';
++import '../custom_ui_page.dart';
+ import '../media_settings_page.dart';
+ import '../notification_settings.dart';
+ import '../performance_page.dart';
+@@ -91,6 +92,7 @@ Widget settingsPage(SettingsPageId id, {String? sessionId}) => switch (id) {
+   SettingsPageId.agentPresets => const AgentPresetsPage(),
+   SettingsPageId.personalization => const PersonalizationPage(),
+   SettingsPageId.interface => const InterfacePage(),
++  SettingsPageId.customUi => const CustomUiPage(),
+   SettingsPageId.privacy => const PrivacyPage(),
+   SettingsPageId.about => const AboutPage(),
+ };
+diff --git a/app/lib/ui/settings/index/spots.dart b/app/lib/ui/settings/index/spots.dart
+index cdfd0a3e..c2e60934 100644
+--- a/app/lib/ui/settings/index/spots.dart
++++ b/app/lib/ui/settings/index/spots.dart
+@@ -90,6 +90,7 @@ enum SettingsPageId {
+   appearance,
+   pets,
+   interface,
++  customUi,
+   notifications,
+   voice,
+   voiceReading,
+@@ -555,6 +556,12 @@ final _pages = <SettingsPageMeta>[
+     keywords: (l) => l.searchKwInterface,
+     links: const ['interface'],
+   ),
++  SettingsPageMeta(
++    SettingsPageId.customUi,
++    title: (l) => '自定义界面',
++    parent: SettingsPageId.interface,
++    links: const ['custom-ui'],
++  ),
+   SettingsPageMeta(
+     SettingsPageId.notifications,
+     title: (l) => l.pluginsNotifications,
+diff --git a/app/lib/ui/settings/interface_page.dart b/app/lib/ui/settings/interface_page.dart
+index 166905ac..a4e40af3 100644
+--- a/app/lib/ui/settings/interface_page.dart
++++ b/app/lib/ui/settings/interface_page.dart
+@@ -24,6 +24,7 @@ import '../engine_settings/namespace_copy.dart';
+ import '../modes/mode_switch.dart';
+ import '../engine_settings/schema_form.dart';
+ import '../shell/page_frame.dart';
++import 'custom_ui_page.dart';
+ import '../shell/quick_panel.dart';
+ import '../theme/app_icons.dart';
+ import '../theme/theme.dart';
+@@ -65,6 +66,18 @@ class InterfacePage extends ConsumerWidget {
+     return AppPage.list(
+       title: l10n.hubSettingsInterface,
+       children: [
++        SettingsSection(
++          children: [
++            SettingsTile(
++              icon: AppIcons.theme,
++              title: '自定义界面',
++              subtitle: '对话界面上的控件，开就是显示、关就是隐藏',
++              onTap: () => Navigator.of(context).push(
++                MaterialPageRoute<void>(builder: (_) => const CustomUiPage()),
++              ),
++            ),
++          ],
++        ),
+         const SlimModeSection(),
+         // Nothing to choose with 伙伴 and 酒馆 both put away.
+         if (modes.length > 1)
