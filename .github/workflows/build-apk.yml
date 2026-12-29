@@ -70,6 +70,23 @@ jobs:
           # 每次都按 InRelease 签名重新解析一遍，顺便把新锁传上来存档。
           UPDATE_DEB_LOCK: 1
 
+      - name: Write signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "no signing secret: release falls back to debug signing"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/android/dsh-release.p12
+          printf 'storeFile=../dsh-release.p12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > app/android/key.properties
+          chmod 600 app/android/dsh-release.p12 app/android/key.properties
+          echo "fixed signing key written ($(wc -c < app/android/dsh-release.p12) bytes)"
+
       - name: Build APK
         run: |
           # The runner preinstalls several NDKs and points ANDROID_NDK_HOME at

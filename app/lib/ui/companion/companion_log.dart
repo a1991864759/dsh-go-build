@@ -14,6 +14,7 @@ import '../../companion/companion_light.dart';
 import '../../companion/companion_reply.dart';
 import '../../l10n/l10n.dart';
 import '../../state/app_notes.dart';
+import '../chat/media/media_card.dart';
 import '../chat/tool_view.dart';
 import '../theme/app_icons.dart';
 import '../theme/motion.dart';
@@ -31,11 +32,19 @@ const companionLogYouTone = Color(0xFF9FD8F2);
 /// One line of the log.
 @immutable
 class CompanionLogEntry {
-  const CompanionLogEntry.her(this.text, {this.who, this.tone}) : speaker = CompanionLogSpeaker.her, code = false;
-  const CompanionLogEntry.you(this.text) : speaker = CompanionLogSpeaker.you, code = false, who = null, tone = null;
+  const CompanionLogEntry.her(this.text, {this.who, this.tone})
+    : speaker = CompanionLogSpeaker.her,
+      code = false,
+      media = null;
+  const CompanionLogEntry.you(this.text)
+    : speaker = CompanionLogSpeaker.you,
+      code = false,
+      who = null,
+      tone = null,
+      media = null;
 
   /// What she did, not said: [text] is the verb and what it was done to.
-  const CompanionLogEntry.did(this.text, {this.code = false})
+  const CompanionLogEntry.did(this.text, {this.code = false, this.media})
     : speaker = CompanionLogSpeaker.narration,
       who = null,
       tone = null;
@@ -51,6 +60,10 @@ class CompanionLogEntry {
   final String? who;
   final Color? tone;
 
+  /// The picture or video a tool call made (`meta["dsh-go/media"]`), shown
+  /// under its narration line; null: nothing to show.
+  final MediaMeta? media;
+
   @override
   bool operator ==(Object other) =>
       other is CompanionLogEntry &&
@@ -58,10 +71,11 @@ class CompanionLogEntry {
       other.text == text &&
       other.code == code &&
       other.who == who &&
-      other.tone == tone;
+      other.tone == tone &&
+      other.media == media;
 
   @override
-  int get hashCode => Object.hash(speaker, text, code, who, tone);
+  int get hashCode => Object.hash(speaker, text, code, who, tone, media);
 
   @override
   String toString() => '${speaker.name}: $text';
@@ -128,6 +142,7 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
       return CompanionLogEntry.did(
         subject.isEmpty ? view.verb : '${view.verb}  $subject',
         code: subject.isNotEmpty && view.summaryIsCode,
+        media: view.media,
       );
     default:
       return null;
@@ -162,9 +177,14 @@ class CompanionLog extends StatefulWidget {
     this.scrim,
     this.herTone = companionLogHerTone,
     this.youTone = companionLogYouTone,
+    this.sessionId,
   });
 
   final List<CompanionLogEntry> entries;
+
+  /// The session whose host keeps the media a tool call made. Only passed
+  /// where the log reads a full-mode conversation; null: the log shows no media.
+  final String? sessionId;
 
   /// The veil over the stage, top to bottom; null: 伙伴小屋's night blue.
   /// A page with its own look (the tavern's 视觉小说) passes its colours.
@@ -310,6 +330,7 @@ class _CompanionLogState extends State<CompanionLog> {
                     name: widget.name,
                     herTone: widget.herTone,
                     youTone: widget.youTone,
+                    sessionId: widget.sessionId,
                     // A speaker's name only where the speaker changes.
                     named: before == null || before.speaker != entry.speaker || before.who != entry.who,
                     first: before == null,
@@ -390,6 +411,7 @@ class _LogLine extends StatelessWidget {
     required this.first,
     this.herTone = companionLogHerTone,
     this.youTone = companionLogYouTone,
+    this.sessionId,
   });
 
   final CompanionLogEntry entry;
@@ -398,6 +420,7 @@ class _LogLine extends StatelessWidget {
   final Color youTone;
   final bool named;
   final bool first;
+  final String? sessionId;
 
   @override
   Widget build(BuildContext context) {
@@ -409,17 +432,31 @@ class _LogLine extends StatelessWidget {
       final style = entry.code
           ? AppType.monoSmall(color: colors.textTertiary)
           : theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary);
+      final line = Row(
+        children: [
+          Container(width: 14, height: 1, color: colors.textTertiary.withValues(alpha: 0.5)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(entry.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+          ),
+        ],
+      );
+      final media = entry.media;
+      final session = sessionId;
       return Padding(
         padding: EdgeInsets.only(top: first ? 0 : 10),
-        child: Row(
-          children: [
-            Container(width: 14, height: 1, color: colors.textTertiary.withValues(alpha: 0.5)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(entry.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-            ),
-          ],
-        ),
+        child: media == null || session == null
+            ? line
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  line,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, left: 22),
+                    child: MediaCard(meta: media, sessionId: session),
+                  ),
+                ],
+              ),
       );
     }
     final her = entry.speaker == CompanionLogSpeaker.her;

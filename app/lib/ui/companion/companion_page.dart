@@ -2287,6 +2287,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
         );
         return CompanionLog(
           entries: companionLogFromChat(chat.items, emotions: _moves.emotionLabels, actions: _moves.actionLabels),
+          sessionId: sessionId,
           name: name,
           onClose: _closeLog,
           loadingOlder: chat.loading,
