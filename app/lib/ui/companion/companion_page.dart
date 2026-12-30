@@ -1636,7 +1636,16 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
   void _showReplyWords(String words, int fresh, {List<CompanionLogPicture> pictures = const []}) {
     if (fresh <= 0 && words == _replyWords) {
       // The words did not change; a picture a late tool added still shows.
-      if (!listEquals(pictures, _bubblePictures)) setState(() => _bubblePictures = pictures);
+      if (words.isEmpty) {
+        if (pictures.isNotEmpty && !listEquals(pictures, _bubblePictures)) {
+          _myLine = null;
+          _showBubble('', pictures: pictures);
+        } else if (pictures.isEmpty && _bubblePictures.isNotEmpty) {
+          setState(() => _bubblePictures = const []);
+        }
+      } else if (!listEquals(pictures, _bubblePictures)) {
+        setState(() => _bubblePictures = pictures);
+      }
       return;
     }
     _replyWords = words;
