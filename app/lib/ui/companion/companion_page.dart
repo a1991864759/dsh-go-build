@@ -1642,6 +1642,12 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     _replyWords = words;
     if (words.isEmpty) {
       _bubbleTimer?.cancel();
+      if (pictures.isNotEmpty) {
+        // A picture came back with nothing said: the room still shows it.
+        _myLine = null;
+        _showBubble('', pictures: pictures);
+        return;
+      }
       _bubble = null;
       _bubbleIsError = false;
       _bubblePictures = const [];
@@ -1737,8 +1743,10 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
       _myLine = null;
       if (error != null) {
         _showBubble(error, hold: const Duration(seconds: 6), error: true);
-      } else if (reply.words.isNotEmpty) {
-        _widgetUpdate(line: reply.words.length > 80 ? '${reply.words.substring(0, 79)}…' : reply.words);
+      } else if (reply.words.isNotEmpty || pictures.isNotEmpty) {
+        if (reply.words.isNotEmpty) {
+          _widgetUpdate(line: reply.words.length > 80 ? '${reply.words.substring(0, 79)}…' : reply.words);
+        }
         _bubbleTimer?.cancel();
         _bubbleTimer = Timer(Duration(milliseconds: 9000 + reply.words.length * 60), () {
           if (mounted) {

@@ -205,7 +205,9 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
         subject.isEmpty ? view.verb : '${view.verb}  $subject',
         code: subject.isNotEmpty && view.summaryIsCode,
         media: view.media,
-        pictures: companionPicturesOf(view),
+        // The media card already shows these files; the picture grid is for
+        // tool results that carry an image without the plugin's metadata.
+        pictures: view.media != null ? const [] : companionPicturesOf(view),
       );
     default:
       return null;
