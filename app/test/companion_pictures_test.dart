@@ -106,6 +106,29 @@ void main() {
     expect(withPics.last.pictures.single.name, 'x.png');
   });
 
+  test('a tool result with dsh-go/media metadata leaves the pictures to the media card', () {
+    final item = ToolChatItem(
+      callId: 'm1',
+      name: 'generate_image',
+      arguments: '{}',
+      status: ToolStatus.succeeded,
+      seq: 5,
+      meta: const {
+        'dsh-go/media': {
+          'v': 1,
+          'kind': 'image',
+          'status': 'done',
+          'items': [
+            {'path': '/sdcard/Download/DSH-Go/生图/x.png', 'mime': 'image/png'},
+          ],
+        },
+      },
+    );
+    final entries = companionLogFromChat([item]);
+    expect(entries.single.media, isNotNull);
+    expect(entries.single.pictures, isEmpty);
+  });
+
   test('the log entry carries pictures under its narration line', () {
     final present = tool(
       'present',

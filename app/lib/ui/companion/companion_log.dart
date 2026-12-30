@@ -207,7 +207,7 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
         media: view.media,
         // The media card already shows these files; the picture grid is for
         // tool results that carry an image without the plugin's metadata.
-        pictures: view.media != null ? const [] : companionPicturesOf(view),
+        pictures: view.media != null ? const [] : _picturesOf(item),
       );
     default:
       return null;
@@ -242,12 +242,19 @@ List<CompanionLogPicture> companionPicturesOf(ToolView view) {
 }
 
 /// Every picture the tools in [items] carry, in reading order.
+/// What the pictures of one tool result were read as; an item never changes,
+/// so this is kept with it (streaming rebuilds ask several times a second).
+final _pictures = Expando<List<CompanionLogPicture>>();
+
+List<CompanionLogPicture> _picturesOf(ToolChatItem item) =>
+    _pictures[item] ??= companionPicturesOf(ToolView.of(item));
+
 List<CompanionLogPicture> companionPicturesFromChat(Iterable<ChatItem> items) {
   final out = <CompanionLogPicture>[];
   final seen = <String>{};
   for (final item in items) {
     if (item is! ToolChatItem) continue;
-    for (final picture in companionPicturesOf(ToolView.of(item))) {
+    for (final picture in _picturesOf(item)) {
       // The same file shown by two tools (`read_image`, then `present`) is one
       // picture; the image block comes first and is kept, its bytes ready.
       if (seen.add(picture.name)) out.add(picture);
