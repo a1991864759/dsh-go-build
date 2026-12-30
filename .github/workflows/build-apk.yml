@@ -64,11 +64,10 @@ jobs:
           key: gradle-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
 
       - name: Build runtime (arm64-v8a)
+        # 锁文件钉死在已安装旧 runtime 的 deb 集合上（baseId 9a2ffc86…），
+        # 不能再按 InRelease 重解，否则 upgrade.baseId 变化会触发
+        # runtime_upgrade_blocked:base。
         run: bash runtime/build-runtime.sh arm64-v8a
-        env:
-          # 上游 noble 归档会把旧 deb 换掉，锁文件里的 ca-certificates 会 404；
-          # 每次都按 InRelease 签名重新解析一遍，顺便把新锁传上来存档。
-          UPDATE_DEB_LOCK: 1
 
       - name: Write signing key
         env:
