@@ -171,7 +171,14 @@ class _Rise extends StatelessWidget {
 /// What she says. Long replies scroll inside, newest at the bottom, and fade out
 /// at the top edge instead of being cut.
 class CompanionSpeech extends StatelessWidget {
-  const CompanionSpeech({super.key, this.text, this.thinking = false, this.error = false, this.onPullBack});
+  const CompanionSpeech({
+    super.key,
+    this.text,
+    this.thinking = false,
+    this.error = false,
+    this.onPullBack,
+    this.pictures,
+  });
 
   final String? text;
   final bool thinking;
@@ -179,6 +186,10 @@ class CompanionSpeech extends StatelessWidget {
 
   /// Pulling down past the top of what she just said: read further back.
   final VoidCallback? onPullBack;
+
+  /// Pictures the tools of this turn showed or handed over (`read_image`,
+  /// `present`); shown above her words so the room itself carries the image.
+  final Widget? pictures;
 
   @override
   Widget build(BuildContext context) {
@@ -198,7 +209,10 @@ class CompanionSpeech extends StatelessWidget {
         ),
       );
     } else if (words != null) {
-      final maxHeight = MediaQuery.sizeOf(context).height * 0.26;
+      final shownPictures = pictures;
+      // Pictures sit above the words: the bubble keeps most of its height for
+      // them instead of spending it all on a long reply.
+      final maxHeight = MediaQuery.sizeOf(context).height * (shownPictures == null ? 0.26 : 0.40);
       bubble = Semantics(
         key: const ValueKey('words'),
         liveRegion: true,
@@ -211,34 +225,49 @@ class CompanionSpeech extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(18, 13, 18, 14),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: maxHeight),
-              child: ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (rect) => const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: [0, 0.1, 1],
-                  colors: [Color(0x00FFFFFF), Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
-                ).createShader(rect),
-                child: _PullBack(
-                  onPull: onPullBack,
-                  child: SingleChildScrollView(
-                    reverse: true,
-                    // Even a short line can be pulled on.
-                    physics: onPullBack == null
-                        ? null
-                        : const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        words,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          height: 1.5,
-                          color: error ? theme.colorScheme.error : theme.colorScheme.onSurface,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (shownPictures != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      // One row: several pictures scroll sideways instead of
+                      // making the bubble taller than the height the words get.
+                      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: shownPictures),
+                    ),
+                  Flexible(
+                    child: ShaderMask(
+                      blendMode: BlendMode.dstIn,
+                      shaderCallback: (rect) => const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0, 0.1, 1],
+                        colors: [Color(0x00FFFFFF), Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+                      ).createShader(rect),
+                      child: _PullBack(
+                        onPull: onPullBack,
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          // Even a short line can be pulled on.
+                          physics: onPullBack == null
+                              ? null
+                              : const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              words,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                height: 1.5,
+                                color: error ? theme.colorScheme.error : theme.colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),

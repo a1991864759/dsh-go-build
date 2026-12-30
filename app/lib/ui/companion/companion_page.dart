@@ -10,6 +10,7 @@ import 'dart:math';
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -208,6 +209,10 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
   // What's on screen.
   String? _bubble;
   bool _bubbleIsError = false;
+
+  /// The pictures the last turn's tools showed or handed over (read_image's
+  /// blocks, present's image files); shown under her words in the bubble.
+  List<CompanionLogPicture> _bubblePictures = const [];
   String? _myLine;
   String? _lastLine;
   Timer? _bubbleTimer;
@@ -1271,16 +1276,22 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     }
   }
 
-  void _showBubble(String text, {Duration? hold, bool error = false}) {
+  void _showBubble(String text, {Duration? hold, bool error = false, List<CompanionLogPicture> pictures = const []}) {
     _retireGreeting();
     _bubbleTimer?.cancel();
     setState(() {
       _bubble = text;
       _bubbleIsError = error;
+      _bubblePictures = pictures;
     });
     if (hold != null) {
       _bubbleTimer = Timer(hold, () {
-        if (mounted) setState(() => _bubble = null);
+        if (mounted) {
+          setState(() {
+            _bubble = null;
+            _bubblePictures = const [];
+          });
+        }
       });
     }
   }
@@ -1487,6 +1498,8 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     _greetingPending = true;
     _hush();
     if (_voice.active) unawaited(_voice.cancel());
+    _bubble = null;
+    _bubblePictures = const [];
     _bubbleTimer?.cancel();
     _settleTimer?.cancel();
     _objectTimer?.cancel();
@@ -1511,6 +1524,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     _recallOn = false;
     _recallChanged.value++;
     _bubble = null;
+    _bubblePictures = const [];
     _myLine = null;
     _home = 'idle';
     _asleep = false;
@@ -1542,6 +1556,18 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     return (user, parts);
   }
 
+  /// Pictures the tools after the latest person's line showed or handed over.
+  /// The companion log reads the same way; the bubble shows them too, so a
+  /// picture made by a command + `read_image` + `present` turn is in the room.
+  List<CompanionLogPicture> _latestPictures(ChatState state) {
+    final tail = <ChatItem>[];
+    for (final item in state.items.reversed) {
+      if (item is UserChatItem) break;
+      tail.add(item);
+    }
+    return companionPicturesFromChat(tail.reversed);
+  }
+
   void _onChat(ChatState state) {
     if (!mounted) return;
     _spendCommitted(state);
@@ -1559,6 +1585,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
       user,
       parts.map((part) => part.item.text).join('\n'),
       parts: parts,
+      pictures: _latestPictures(state),
       running: state.running || state.pending.isNotEmpty,
       attention: state.openApproval != null || state.questions.isNotEmpty,
       error: state.error,
@@ -1606,16 +1633,21 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
 
   /// The current text owns the subtitle, even when a failed attempt is
   /// replaced by fewer words. Fresh progress also permits a later identical line.
-  void _showReplyWords(String words, int fresh) {
-    if (fresh <= 0 && words == _replyWords) return;
+  void _showReplyWords(String words, int fresh, {List<CompanionLogPicture> pictures = const []}) {
+    if (fresh <= 0 && words == _replyWords) {
+      // The words did not change; a picture a late tool added still shows.
+      if (!listEquals(pictures, _bubblePictures)) setState(() => _bubblePictures = pictures);
+      return;
+    }
     _replyWords = words;
     if (words.isEmpty) {
       _bubbleTimer?.cancel();
       _bubble = null;
       _bubbleIsError = false;
+      _bubblePictures = const [];
     } else {
       _myLine = null;
-      _showBubble(words);
+      _showBubble(words, pictures: pictures);
     }
   }
 
@@ -1630,6 +1662,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     String? error,
     bool loading = false,
     List<_ReplyPart>? parts,
+    List<CompanionLogPicture> pictures = const [],
   }) {
     if (!_baselineSet) {
       // What's already in the conversation has been said; only news moves her.
@@ -1691,7 +1724,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
       _spokenTo = to;
       if (sentences.isNotEmpty) _speakAloud(sentences);
     }
-    _showReplyWords(reply.words, fresh);
+    _showReplyWords(reply.words, fresh, pictures: pictures);
 
     if (running) {
       _retireGreeting();
@@ -1708,7 +1741,12 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
         _widgetUpdate(line: reply.words.length > 80 ? '${reply.words.substring(0, 79)}…' : reply.words);
         _bubbleTimer?.cancel();
         _bubbleTimer = Timer(Duration(milliseconds: 9000 + reply.words.length * 60), () {
-          if (mounted) setState(() => _bubble = null);
+          if (mounted) {
+            setState(() {
+              _bubble = null;
+              _bubblePictures = const [];
+            });
+          }
         });
       }
     }
@@ -1735,6 +1773,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
     setState(() {
       _sending = true;
       _bubble = null;
+      _bubblePictures = const [];
       _myLine = text;
     });
     _stage.command('mood', {'mood': 'thinking'});
@@ -3195,6 +3234,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage> implements Compan
                     error: _bubbleIsError,
                     thinking: _sending || (_running && _bubble == null),
                     onPullBack: _openLog,
+                    pictures: _bubblePictures.isEmpty || _sessionId == null
+                        ? null
+                        : CompanionPictures(
+                            sessionId: _sessionId!,
+                            pictures: _bubblePictures,
+                            size: 96,
+                          ),
                   ),
                   CompanionInvite(
                     ticket: _adaptOffer == null || inviting ? null : 'adapt-${_adaptOffer!.moc}',

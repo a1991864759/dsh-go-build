@@ -5,17 +5,29 @@
 // and in full mode reaching the top fetches what came before.
 
 import 'dart:async';
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show ImageFilter;
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../companion/companion_light.dart';
 import '../../companion/companion_reply.dart';
 import '../../l10n/l10n.dart';
+import '../../media/gallery.dart' show imageProviderBytes;
 import '../../state/app_notes.dart';
+import '../../state/artifact_files.dart' show artifactFilesProvider, artifactThumbnailProvider, maxThumbnailBytes;
+import '../../state/artifacts.dart' show Artifact, ArtifactKind, ArtifactOrigin, artifactKindOf, baseName;
+import '../../state/attachments.dart' show sessionImageProvider;
+import '../../state/chat_state.dart' show chatProvider;
+import '../../state/sessions_state.dart' show sessionsProvider;
+import '../chat/artifact_preview.dart' show ArtifactPreviewPage, ImageViewerPage;
 import '../chat/media/media_card.dart';
+import '../chat/render/markdown_image.dart' show workspaceImagePath;
 import '../chat/tool_view.dart';
+import '../chat/widgets/image_actions.dart' show showImageActions;
 import '../theme/app_icons.dart';
 import '../theme/motion.dart';
 import '../theme/semantic_colors.dart';
@@ -35,16 +47,18 @@ class CompanionLogEntry {
   const CompanionLogEntry.her(this.text, {this.who, this.tone})
     : speaker = CompanionLogSpeaker.her,
       code = false,
-      media = null;
+      media = null,
+      pictures = const [];
   const CompanionLogEntry.you(this.text)
     : speaker = CompanionLogSpeaker.you,
       code = false,
       who = null,
       tone = null,
-      media = null;
+      media = null,
+      pictures = const [];
 
   /// What she did, not said: [text] is the verb and what it was done to.
-  const CompanionLogEntry.did(this.text, {this.code = false, this.media})
+  const CompanionLogEntry.did(this.text, {this.code = false, this.media, this.pictures = const []})
     : speaker = CompanionLogSpeaker.narration,
       who = null,
       tone = null;
@@ -64,6 +78,12 @@ class CompanionLogEntry {
   /// under its narration line; null: nothing to show.
   final MediaMeta? media;
 
+  /// Pictures the tool showed or handed over without that metadata: the image
+  /// blocks `read_image` returns and the image files `present` declares. Shown
+  /// under the narration line like [media], for hosts whose generation tools
+  /// write files and read them back instead of emitting `dsh-go/media`.
+  final List<CompanionLogPicture> pictures;
+
   @override
   bool operator ==(Object other) =>
       other is CompanionLogEntry &&
@@ -72,16 +92,54 @@ class CompanionLogEntry {
       other.code == code &&
       other.who == who &&
       other.tone == tone &&
-      other.media == media;
+      other.media == media &&
+      listEquals(other.pictures, pictures);
 
   @override
-  int get hashCode => Object.hash(speaker, text, code, who, tone, media);
+  int get hashCode => Object.hash(speaker, text, code, who, tone, media, Object.hashAll(pictures));
+
+  /// The same line with only the [pictures] not already shown under an
+  /// earlier line of the same log (the same file reached by `read_image` and
+  /// then by `present` is one picture).
+  CompanionLogEntry uniquePictures(Set<String> seen) {
+    if (pictures.isEmpty) return this;
+    final fresh = [
+      for (final picture in pictures)
+        if (seen.add(picture.name)) picture,
+    ];
+    if (fresh.length == pictures.length) return this;
+    return CompanionLogEntry.did(text, code: code, media: media, pictures: fresh);
+  }
 
   @override
   String toString() => '${speaker.name}: $text';
 }
 
 enum CompanionLogSpeaker { her, you, narration }
+
+/// A picture a tool result carries in a host that does not use the media
+/// plugin's metadata: an image block (`ImageAttachment`) or a file path.
+@immutable
+class CompanionLogPicture {
+  const CompanionLogPicture.attachment(ImageAttachment this.attachment) : path = null;
+  const CompanionLogPicture.file(String this.path) : attachment = null;
+
+  final ImageAttachment? attachment;
+  final String? path;
+
+  /// Stable identity for de-duplicating the same picture across tools.
+  String get key => attachment?.attachmentId ?? path ?? '';
+
+  /// The file name shown under the viewer and in the menu.
+  String get name => attachment?.name ?? baseName(path!);
+
+  @override
+  bool operator ==(Object other) =>
+      other is CompanionLogPicture && other.attachment == attachment && other.path == path;
+
+  @override
+  int get hashCode => Object.hash(attachment, path);
+}
 
 /// The log of a light conversation, kept on this phone. Her marks are taken
 /// out; so is the aside the page put in front of the person's lines.
@@ -119,9 +177,13 @@ List<CompanionLogEntry> companionLogFromChat(
     _readLabels = labels;
   }
   final out = <CompanionLogEntry>[];
+  // One turn's pictures: the same file read by `read_image` and then handed
+  // over by `present` is shown once. A later turn showing it again is news.
+  var shown = <String>{};
   for (final item in items) {
+    if (item is UserChatItem) shown = {};
     final kept = _read[item] ??= [?_entryOf(item, emotions, actions)];
-    out.addAll(kept);
+    out.addAll(kept.map((entry) => entry.uniquePictures(shown)));
   }
   return out;
 }
@@ -143,10 +205,53 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
         subject.isEmpty ? view.verb : '${view.verb}  $subject',
         code: subject.isNotEmpty && view.summaryIsCode,
         media: view.media,
+        pictures: companionPicturesOf(view),
       );
     default:
       return null;
   }
+}
+
+/// The pictures one tool result carries, without the media plugin's metadata:
+/// image blocks the result has (`read_image`), its legacy path, and the image
+/// files a `present` call declared. Videos stay with [ToolView.media].
+List<CompanionLogPicture> companionPicturesOf(ToolView view) {
+  if (view.item.status != ToolStatus.succeeded) return const [];
+  final out = <CompanionLogPicture>[];
+  final seen = <String>{};
+  for (final attachment in view.images) {
+    if (seen.add(attachment.attachmentId)) out.add(CompanionLogPicture.attachment(attachment));
+  }
+  if (view.imagePath case final path? when artifactKindOf(path) == ArtifactKind.image) {
+    if (seen.add(path)) out.add(CompanionLogPicture.file(path));
+  }
+  if (view.name == 'present') {
+    final files = view.args?['files'];
+    if (files is List) {
+      for (final file in files) {
+        if (file is! Map || file['path'] is! String) continue;
+        final path = (file['path'] as String).trim();
+        if (path.isEmpty || artifactKindOf(path) != ArtifactKind.image) continue;
+        if (seen.add(path)) out.add(CompanionLogPicture.file(path));
+      }
+    }
+  }
+  return out;
+}
+
+/// Every picture the tools in [items] carry, in reading order.
+List<CompanionLogPicture> companionPicturesFromChat(Iterable<ChatItem> items) {
+  final out = <CompanionLogPicture>[];
+  final seen = <String>{};
+  for (final item in items) {
+    if (item is! ToolChatItem) continue;
+    for (final picture in companionPicturesOf(ToolView.of(item))) {
+      // The same file shown by two tools (`read_image`, then `present`) is one
+      // picture; the image block comes first and is kept, its bytes ready.
+      if (seen.add(picture.name)) out.add(picture);
+    }
+  }
+  return out;
 }
 
 CompanionLogEntry? _her(
@@ -442,21 +547,33 @@ class _LogLine extends StatelessWidget {
         ],
       );
       final media = entry.media;
+      final pictures = entry.pictures;
       final session = sessionId;
+      final mediaCard = media == null || session == null ? null : MediaCard(meta: media, sessionId: session);
+      final pictureGrid = pictures.isEmpty || session == null
+          ? null
+          : CompanionPictures(sessionId: session, pictures: pictures);
+      if (mediaCard == null && pictureGrid == null) {
+        return Padding(padding: EdgeInsets.only(top: first ? 0 : 10), child: line);
+      }
       return Padding(
         padding: EdgeInsets.only(top: first ? 0 : 10),
-        child: media == null || session == null
-            ? line
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  line,
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8, left: 22),
-                    child: MediaCard(meta: media, sessionId: session),
-                  ),
-                ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            line,
+            if (mediaCard != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, left: 22),
+                child: mediaCard,
               ),
+            if (pictureGrid != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, left: 22),
+                child: Align(alignment: Alignment.centerLeft, child: pictureGrid),
+              ),
+          ],
+        ),
       );
     }
     final her = entry.speaker == CompanionLogSpeaker.her;
@@ -490,6 +607,164 @@ class _LogLine extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Pictures a tool result carries besides the media plugin's metadata: image
+/// blocks (`read_image`) and image files `present` declared. Tap to open the
+/// viewer, long-press to save or share; the log and the room's bubble share it.
+class CompanionPictures extends ConsumerWidget {
+  const CompanionPictures({super.key, required this.sessionId, required this.pictures, this.size = 116});
+
+  final String sessionId;
+  final List<CompanionLogPicture> pictures;
+  final double size;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cwd = _sessionCwd(ref);
+    final local = ref.read(artifactFilesProvider).isLocal;
+    final paths = [
+      for (final picture in pictures)
+        if (picture.path case final raw?) workspaceImagePath(raw, cwd: cwd, local: local),
+    ];
+    // Files in the order they were given; an image block has no path.
+    var file = 0;
+    final resolved = [
+      for (final picture in pictures)
+        if (picture.path == null) null else paths[file++],
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final (i, picture) in pictures.indexed)
+          SizedBox(
+            width: size,
+            height: size,
+            child: _CompanionPictureTile(
+              sessionId: sessionId,
+              picture: picture,
+              path: resolved[i],
+              filePaths: paths,
+              size: size,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// The working directory `present` names files relative to, from the
+  /// session's header or list entry; null: the path stays as written.
+  String? _sessionCwd(WidgetRef ref) {
+    final chat = chatProvider(sessionId);
+    if (ref.exists(chat)) {
+      final cwd = ref.read(chat.notifier).header?.cwd;
+      if (cwd != null) return cwd;
+    }
+    if (!ref.exists(sessionsProvider)) return null;
+    return ref.read(sessionsProvider).value?.where((s) => s.sessionId == sessionId).firstOrNull?.cwd;
+  }
+}
+
+class _CompanionPictureTile extends ConsumerWidget {
+  const _CompanionPictureTile({
+    required this.sessionId,
+    required this.picture,
+    required this.path,
+    required this.filePaths,
+    required this.size,
+  });
+
+  final String sessionId;
+  final CompanionLogPicture picture;
+
+  /// [CompanionLogPicture.path] made absolute for this session; an image block
+  /// has none.
+  final String? path;
+  final List<String> filePaths;
+  final double size;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final dsh = DshColors.of(context);
+    final attachment = picture.attachment;
+    final file = path;
+    Uint8List? bytes;
+    ImageProvider? image;
+    if (attachment != null) {
+      final loaded = ref.watch(sessionImageProvider((sessionId, attachment))).value;
+      if (loaded != null && loaded.length <= maxThumbnailBytes) {
+        bytes = loaded;
+        image = MemoryImage(loaded);
+      }
+    } else if (file != null) {
+      image = ref.watch(artifactThumbnailProvider((sessionId, file))).value;
+    }
+
+    void open(ImageProvider provider) {
+      if (file != null) {
+        final gallery = [
+          for (final file in filePaths) Artifact(path: file, origin: ArtifactOrigin.linked, turn: 0),
+        ];
+        final initial = filePaths.indexOf(file);
+        Navigator.of(context).push(
+          ArtifactPreviewPage.route(
+            sessionId: sessionId,
+            artifact: Artifact(path: file, origin: ArtifactOrigin.linked, turn: 0),
+            gallery: gallery.isEmpty ? null : gallery,
+            initial: initial < 0 ? 0 : initial,
+          ),
+        );
+        return;
+      }
+      Navigator.of(context).push(ImageViewerPage.route(title: picture.name, image: provider));
+    }
+
+    Future<Uint8List> load(ImageProvider provider) async {
+      final cached = bytes;
+      if (cached != null) return cached;
+      return imageProviderBytes(provider);
+    }
+
+    final placeholder = Center(child: Icon(AppIcons.image, size: 24, color: dsh.textTertiary));
+    final loaded = image;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final pixels = (size * dpr).ceil().clamp(1, 1024);
+    return Semantics(
+      image: true,
+      label: picture.name,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: ColoredBox(
+          color: dsh.codeWellHeader,
+          child: loaded == null
+              ? placeholder
+              : Image(
+                  image: ResizeImage(
+                    loaded,
+                    width: pixels,
+                    height: pixels,
+                    policy: ResizeImagePolicy.fit,
+                    allowUpscaling: false,
+                  ),
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => placeholder,
+                  frameBuilder: (context, child, frame, synchronous) {
+                    if (frame == null && !synchronous) return placeholder;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => open(loaded),
+                      onLongPress: () => unawaited(
+                        showImageActions(context, image: loaded, load: () => load(loaded), name: picture.name),
+                      ),
+                      child: child,
+                    );
+                  },
+                ),
         ),
       ),
     );
